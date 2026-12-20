@@ -2854,7 +2854,12 @@ struct state_functions {
 			u->worker.powerup = nullptr;
 			if (ut_powerup(p)) {
 				p->connected_unit = nullptr;
-				move_unit(p, p->building.powerup.origin);
+				// Dropped items revert back to neutral player
+                // FIXME: Is this always player 11? Probably not a good idea to hard-code it.
+				set_unit_owner(p, 11, false);
+				set_sprite_owner(p, 11);
+				// Dropped items remain at the carrier's location instead of their original position.
+				move_unit(p, u->sprite->position);
 				show_unit(p);
 				set_unit_order(p, get_order_type(Orders::PowerupIdle));
 			}
@@ -2910,6 +2915,9 @@ struct state_functions {
 				w->worker.powerup = u;
 				w->carrying_flags |= 4;
 				u->connected_unit = w;
+				// transfer powerup's owner to the carrier on pickup (from neutral player)
+				set_unit_owner(u, w->owner, false);
+				set_sprite_owner(u, w->owner);
 				hide_unit(u);
 				if (powerup_image) {
 					image_t* image = create_image(powerup_image, w->sprite, {}, image_order_above);
@@ -22584,7 +22592,10 @@ struct state_functions {
 	bool trigger_players_pred(int owner, int player, int n) const {
 		// Player 9-12 named directly ("Player 12 brings ...") are real unit owners in BW.
 		if (player >= 8 && player < 12) return n == player;
-		if (!player_slot_active(n)) return false;
+		// Group conditions ("All players" etc.) also cover slots 9-12: the neutral
+		// player 12 owns powerups/critters, and campaign triggers (zerg02's
+		// "move location onto the Chrysalis") rely on finding them with "All players".
+		if (n < 8 && !player_slot_active(n)) return false;
 		if (player < 12) return n == player; // player index
 		switch (player) {
 		case 12: return false; // no players
@@ -31301,7 +31312,7 @@ struct game_load_functions : state_functions {
 					if ((valid_properties & 0x20) && units_in_hangar) fill_initial_hangar(u, units_in_hangar);
 					if ((set_flags & 0x2) && initial_unit_may_burrow(u)) burrow_initial_unit(u);
 					else if ((set_flags & 0x1) && initial_unit_may_cloak(u)) cloak_initial_unit(u);
-					if (link & 0x600) linked_units.push_back({(uint32_t)id, (uint32_t)related_unit_id, link, u});
+					if (link & 0x700) linked_units.push_back({(uint32_t)id, (uint32_t)related_unit_id, link, u});
 				}
 
 				if (unit_is(u, UnitTypes::Zerg_Broodling)) {
@@ -31329,6 +31340,27 @@ struct game_load_functions : state_functions {
 					xy bpos = a.u->sprite->position - a.u->unit_type->placement_size / 2;
 					xy npos = b->u->sprite->position - b->u->unit_type->placement_size / 2 - b->u->unit_type->addon_position;
 					if (bpos / 32 == npos / 32) connect_addon(a.u, b->u);
+				}
+			}
+
+			// link 0x100 = carried: only the CARRIED record names the carrier, so no
+			// mutual-link requirement here (unlike addon/nydus). A preplaced powerup
+			// carried by a worker (zerg02's Chrysalis on its Drone) must start linked
+			// and hidden -- otherwise worker.powerup stays null and the mission's
+			// "chrysalis is carried" trigger reads false from frame 0 (Egression's
+			// countdown then starts immediately instead of when the drone dies).
+			for (auto& a : linked_units) {
+				if (!(a.link & 0x100) || !ut_powerup(a.u)) continue;
+				for (auto& b : linked_units) {
+					if (b.id != a.related || b.u == a.u) continue;
+					if (!ut_worker(b.u) || b.u->worker.powerup) continue;
+					// No owner-equality check: carried powerups are neutral-owned
+					// (player 12) while the carrier belongs to a player.
+					b.u->worker.powerup = a.u;
+					b.u->carrying_flags |= 4;
+					a.u->connected_unit = b.u;
+					hide_unit(a.u);
+					break;
 				}
 			}
 
